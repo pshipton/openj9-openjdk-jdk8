@@ -39,9 +39,9 @@ fail() {
 
 # Define a single possible source repository.
 # $1 - The local working directory. The value converted to lowercase is used
-#      to form the related option names. For example, the key "openssl"
-#      means options "-openssl-repo=", "-openssl-branch=",
-#      "-openssl-sha=", and "-openssl-reference=" will be recognized.
+#      to form the related option names. For example, the key "OpenJCEPlus"
+#      means options "-openjceplus-repo=", "-openjceplus-branch=",
+#      "-openjceplus-sha=", and "-openjceplus-reference=" will be recognized.
 # $2 - The source URL; default empty.
 # $3 - The source branch or tag; default empty.
 # $4 - Extra options for git clone; default empty.
@@ -86,8 +86,8 @@ configure_defaults() {
 	add_source openj9       https://github.com/eclipse-openj9/openj9.git      $openj9_branch
 	add_source omr          https://github.com/eclipse-openj9/openj9-omr.git  $omr_branch
 
+	add_source OpenJCEPlus  https://github.com/ibmruntimes/OpenJCEPlus.git
 	add_source openssl      https://github.com/openssl/openssl.git            ""              "--depth=1"
-	add_source vendor
 }
 
 # Show the usage of a single option.
@@ -121,6 +121,9 @@ usage() {
 		show_option "-$key-reference"  "a local repository to use as a reference"  "${source_ref[$key]}"
 	done
 
+	show_option "-gskit-bin"         "the GSKit binary URL"
+	show_option "-gskit-sdk-bin"     "the GSKIT SDK binary URL"
+	show_option "-gskit-credential"  "credential for downloading GSKit and GSKit SDK, setting GSKIT_USERNAME/PASSWORD is preferred."
 	show_option "--openssl-repo"     "equivalent to -openssl-repo"
 	show_option "--openssl-version"  "specify the version of OpenSSL source to download"
 	show_option "-parallel"          "(ignored)"
@@ -174,6 +177,15 @@ process_options() {
 			esac
 		else
 			case "$arg" in
+				-gskit-bin=*)
+					gskit_bin="${arg#*=}"
+					;;
+				-gskit-sdk-bin=*)
+					gskit_sdk_bin="${arg#*=}"
+					;;
+				-gskit-credential=*)
+					gskit_credential="${arg#*=}"
+					;;
 				-h | --help)
 					usage
 					;;
@@ -235,7 +247,7 @@ clone_or_update_repos() {
 				echo "Update $folder to commit ID: $sha"
 				echo
 
-				cd $folder
+				cd "$folder"
 				git checkout -B "$branch" "$sha"
 				cd - > /dev/null
 			fi
@@ -243,8 +255,55 @@ clone_or_update_repos() {
 	done
 }
 
+# If OpenJCEPlus is present and the necessary URLs were provided, download OCK
+# binaries and create Java module folder.
+#
+maybe_get_gskit() {
+	if [ -d OpenJCEPlus ] && [ ! -d OpenJCEPlus/ock ] && [ -n "$gskit_bin" ] && [ -n "$gskit_sdk_bin" ] ; then
+		echo
+		echo "Downloading OCK binaries for OpenJCEPlus"
+		echo
+
+		cd OpenJCEPlus
+		mkdir -p ock/jgsk_sdk/lib64
+
+		# Support environment variables for credentials.
+		if [ -z "$gskit_credential" ] && [ -n "$GSKIT_USERNAME" ] && [ -n "$GSKIT_PASSWORD" ] ; then
+			gskit_credential="${GSKIT_USERNAME}:${GSKIT_PASSWORD}"
+		fi
+
+		if [ -n "$gskit_credential" ] ; then
+			# Avoid credentials on command lines or via logging. Fail curl rather than downloading an error page.
+			(
+				set +x
+				if ! printf 'user = "%s"\n' "$gskit_credential" | curl -fsS -K - -o ock/jgsk_crypto.tar "$gskit_bin"; then
+					rm -f ock/jgsk_crypto.tar
+					fail "Failed to download jgsk_crypto.tar"
+				fi
+				if ! printf 'user = "%s"\n' "$gskit_credential" | curl -fsS -K - -o ock/jgsk_crypto_sdk.tar "$gskit_sdk_bin"; then
+					rm -f ock/jgsk_crypto_sdk.tar
+					fail "Failed to download jgsk_crypto_sdk.tar"
+				fi
+			)
+		else
+			echo "GSKit binaries are needed for compiling OpenJCEPlus."
+			fail "Please set GSKIT_USERNAME and GSKIT_PASSWORD, or use the insecure -gskit-credential option."
+		fi
+
+		tar -xf ock/jgsk_crypto_sdk.tar -C ock
+		tar -xf ock/jgsk_crypto.tar     -C ock/jgsk_sdk/lib64
+
+		# Create OpenJCEPlus Java module folder.
+		mkdir -p src/main/openjceplus/share/classes
+		cp -r src/main/java/* src/main/openjceplus/share/classes/
+
+		cd - > /dev/null
+	fi
+}
+
 # ===========================================================================
 
 configure_defaults
 process_options "$@"
 clone_or_update_repos
+maybe_get_gskit
